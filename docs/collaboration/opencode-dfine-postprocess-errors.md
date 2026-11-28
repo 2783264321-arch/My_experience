@@ -547,3 +547,22 @@ AP：
 
 **结论：C 是真实的覆盖率扩展，且不需要训练新专家；现有专家在 12/24
 个 data subcarriers 的子带直方图上仍保持 ~98% 高置信精度。**
+
+### 15.6 C 子带集成 val 复现
+
+`suppress` 集成（multi 20 ms + low0.28/8 conf0.95 + short5ms
+conf0.9 + subband4×5ms conf0.9，SHARED，score≥0.3）：
+
+| val | mAP50 | mAP50:95 |
+| --- | ---: | ---: |
+| Soft-NMS baseline | 0.765636 | 0.723509 |
+| current（multi+low+short） | 0.773038 | 0.730657 |
+| **C 子带集成** | **0.777635** | **0.735108** |
+
+- 相对 baseline **+1.200/+1.160 pp**；相对 current **+0.460/+0.445 pp**；
+- Wi-Fi 组 0.6086 → **0.6366（+2.80/+2.71 pp）**；Wi-Fi20 +2.60、
+  Wi-Fi40 +3.00；SRRC/窄带不变；
+- subband sync 693/2,338，subband drops 155，总 drops 379；
+- 与诊断 0.777763/0.735261 在 0.0001 内一致。
+
+**最终配置冻结在 val：C 子带 all（不按 64QAM 过滤）。**

@@ -265,3 +265,10 @@
   +1.213/+1.175。排除 64QAM label 反而更低；C all 更好。
   64QAM 真实修正仍少；C 收益在 QPSK/16QAM。现有专家在子带
   12/24 data bins 上仍高精度，无需新训练。
+- **C 子带集成 val（2026-11-29）**：suppress 集成
+  multi+low0.95+short0.9+subband4×5ms0.9；baseline
+  0.765636/0.723509 → current 0.773038/0.730657 → **C
+  0.777635/0.735108（+1.200/+1.160 vs baseline；+0.460/+0.445
+  vs current）**；Wi-Fi 组 0.6366/0.6069，Wi-Fi20 +2.60、
+  Wi-Fi40 +3.00；subband 693/2,338、drops 155、总 379。
+  最终配置冻结；test 只取最终分数。
