@@ -263,6 +263,85 @@ def _frontend_short(args):
         return {'status': 'error', 'error': str(e)[:200]}
 
 
+def _frontend_subband(args):
+    """Split the occupied data subcarriers into 4 contiguous sub-bands;
+    run CP sync + histogram on each sub-band and keep the best metric."""
+    (bin_path, f_lo, B_mhz, N, f_center, t1_ms, t2_ms, nominal_bw,
+     win_ms, positions) = args
+    try:
+        fs = B_mhz * 1e6
+        f_lo_hz = f_lo * 1e6
+        B_hz = B_mhz * 1e6
+        fc = f_center * 1e6
+        bw = nominal_bw * 1e6
+        n_fft_sig = int(round(nominal_bw * 1e6 / SCS_HZ))
+        occ, pilots, data = legacy_masks(n_fft_sig)
+        groups = np.array_split(np.sort(data), 4)
+        ta0 = max(0.0, t1_ms)
+        tb0 = min(t2_ms, 1e9)
+        dur = tb0 - ta0
+        if dur < 0.5:
+            return {'status': 'invalid_duration'}
+        win = min(float(win_ms), dur)
+        best = None
+        for gi, g in enumerate(groups):
+            cbin = int(round((g.min() + g.max()) / 2))
+            bw_sub = (g.max() - g.min() + 1) * SCS_HZ
+            fc_sub = fc + cbin * SCS_HZ
+            for p in positions:
+                ta = ta0 + float(p) * max(0.0, dur - win)
+                tb = ta + win
+                i0 = max(0, int(round(ta / 1000 * fs)))
+                i1 = min(int(N), int(round(tb / 1000 * fs)))
+                if i1 - i0 < 64:
+                    continue
+                x = read_segment(bin_path, i0, i1)
+                xb = demod_to_center(x, fs, fc_sub, f_lo_hz)
+                xb = band_limit_fft(xb, fs, bw_sub * 1.02, edge_frac=0.05)
+                k = int(0.5e-3 * fs)
+                if len(xb) > 2 * k:
+                    xb = xb[k:-k]
+                res = cp_scan_full(xb, fs)
+                b = res['best']
+                if b is not None and (best is None or b['metric'] > best[0]['metric']):
+                    best = (b, xb, gi, int(cbin), float(p), g.copy())
+        if best is None:
+            return {'status': 'no_candidate'}
+        b, xb, gi, cbin, pos, g = best
+        if b['metric'] < PASS_METRIC or b['ratio'] < PASS_RATIO:
+            return {'status': 'sync_fail', 'metric': b['metric'], 'ratio': b['ratio'],
+                    'subband': gi, 'pos': pos}
+        X = strip_symbols(xb, fs, b['tu_us'], b['cp_us'], b['phi'],
+                          cfo_cycles=-b['cfo_cycles'], max_sym=MAX_SYMBOLS)
+        dsub = g - cbin
+        X, keep_idx, n_kept, _ = filter_symbol_rows(X, dsub)
+        if n_kept < BLOCK:
+            return {'status': 'too_few_symbols', 'n_kept': n_kept,
+                    'metric': b['metric'], 'ratio': b['ratio'],
+                    'subband': gi, 'pos': pos}
+        blocks = []
+        for a, e in consecutive_runs(keep_idx):
+            run = X[a:e]
+            for kk in range(len(run) // BLOCK):
+                H = block_histogram(run[kk * BLOCK:(kk + 1) * BLOCK], dsub)
+                if H is not None:
+                    Ht = histogram_for_training(H)
+                    if Ht is not None:
+                        blocks.append(Ht)
+                if len(blocks) >= 4:
+                    break
+            if len(blocks) >= 4:
+                break
+        if not blocks:
+            return {'status': 'no_histogram'}
+        return {'status': 'ok', 'blocks': np.stack(blocks).astype(np.float32),
+                'metric': b['metric'], 'ratio': b['ratio'],
+                'tu_us': b['tu_us'], 'cp_us': b['cp_us'],
+                'subband': gi, 'pos': pos, 'n_kept': n_kept}
+    except Exception as e:
+        return {'status': 'error', 'error': str(e)[:200]}
+
+
 def _as_numpy(pred):
     return (np.asarray(pred.boxes, dtype=np.float32),
             np.asarray(pred.scores, dtype=np.float32),
@@ -316,7 +395,10 @@ def suppress(records: Sequence, preds: Sequence, score_thr: float = 0.3,
              low_sync: bool = False, low_conf: float = 0.99,
              short_start: bool = False, short_conf: float = 0.9,
              short_win_ms: float = 5.0,
-             short_offsets: tuple = (-2.0, -1.0, 0.0, 1.0, 2.0)):
+             short_offsets: tuple = (-2.0, -1.0, 0.0, 1.0, 2.0),
+             subband: bool = False, subband_conf: float = 0.9,
+             subband_win_ms: float = 5.0,
+             subband_positions: tuple = (0.0, 0.5, 1.0)):
     """Return (filtered_preds, stats).
 
     ``preds[i]`` is the final merged detection set for ``records[i]``.
@@ -396,6 +478,35 @@ def suppress(records: Sequence, preds: Sequence, score_thr: float = 0.3,
             'short_drops_by_class': dict(sorted(short_drops.items())),
             'short_conf': short_conf, 'short_win_ms': short_win_ms,
         }
+    sub_stats = {}
+    if subband:
+        fail_idx = [i for i, r in enumerate(feats)
+                    if r['status'] not in ('ok', 'ok_low')]
+        sub_jobs = [jobs[i][:8] + (subband_win_ms, subband_positions)
+                    for i in fail_idx]
+        sub_feats = []
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            for r in ex.map(_frontend_subband, sub_jobs, chunksize=8):
+                sub_feats.append(r)
+        sub_ok = [j for j, r in enumerate(sub_feats) if r['status'] == 'ok']
+        sub_probs = _classify(sub_feats, sub_ok, models['SHARED'], device)
+        sub_drops = Counter()
+        for j in sub_ok:
+            i = fail_idx[j]
+            si, k, lab = refs[i]
+            p = sub_probs[j]
+            pm = int(np.argmax(p)); conf = float(p.max())
+            expert = pm if lab <= 2 else 3 + pm
+            if conf >= subband_conf and expert != lab:
+                drop.add((si, k)); sub_drops[lab] += 1; drops[lab] += 1
+        sub_stats = {
+            'subband': True, 'n_subband_jobs': len(sub_jobs),
+            'subband_ok': len(sub_ok),
+            'subband_status_counts': dict(Counter(r['status'] for r in sub_feats)),
+            'n_subband_drops': int(sum(sub_drops.values())),
+            'subband_drops_by_class': dict(sorted(sub_drops.items())),
+            'subband_conf': subband_conf, 'subband_win_ms': subband_win_ms,
+        }
     out = []
     for si, pred in enumerate(preds):
         boxes, scores, labels = _as_numpy(pred)
@@ -409,6 +520,6 @@ def suppress(records: Sequence, preds: Sequence, score_thr: float = 0.3,
         'score_thr': score_thr, 'conf_thr': conf_thr,
         'expert_arm': expert_arm, 'window_mode': window_mode,
         'low_sync': low_sync, 'low_conf': low_conf,
-        'short_start': short_start, **short_stats,
+        'short_start': short_start, **short_stats, **sub_stats,
     }
     return out, stats

@@ -51,6 +51,9 @@ def main():
     ap.add_argument('--short-start', action='store_true')
     ap.add_argument('--short-conf', type=float, default=0.9)
     ap.add_argument('--short-win-ms', type=float, default=5.0)
+    ap.add_argument('--subband', action='store_true')
+    ap.add_argument('--subband-conf', type=float, default=0.9)
+    ap.add_argument('--subband-win-ms', type=float, default=5.0)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--save-preds', type=Path, default=None)
     ap.add_argument('--skip-suppress', action='store_true')
@@ -90,7 +93,10 @@ def main():
                                    low_conf=args.low_conf,
                                    short_start=args.short_start,
                                    short_conf=args.short_conf,
-                                   short_win_ms=args.short_win_ms)
+                                   short_win_ms=args.short_win_ms,
+                                   subband=args.subband,
+                                   subband_conf=args.subband_conf,
+                                   subband_win_ms=args.subband_win_ms)
     print('suppress stats', json.dumps(stats), flush=True)
     out['stats'] = stats
     if args.skip_suppress:
