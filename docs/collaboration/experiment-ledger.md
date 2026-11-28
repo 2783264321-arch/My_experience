@@ -248,3 +248,13 @@
   Wi-Fi40 +1.06/+0.97，SRRC/窄带不变，0–5 六类全升。
   配置在 val 冻结（0.773038/0.730657），test 只取最终分数，不据
   test 回选；test 已被多次查看，分数为确认、非 pristine。
+- **2026-11-29 rank/子带/专家 skew/B（val-only）**：
+  - rank 491/319/169 不能推出融合可捞回；Wi-Fi20 merged_correct 993/995，
+    rank2/3 且 merged 错仅 1；问题是 FP 排序，不是类缺失；D 不做。
+  - 子带几何 fit 76.5%、val 77.2%（quarter + 5 ms），ChatGPT 77.7%
+    在我们的数据上成立；C 有基础。
+  - 专家 fix skew：QPSK 123、16QAM 37、64QAM 3–5（center）；
+    64QAM 弱；unique coverage val 35.3%、test 27.4%。
+  - B 全带 5 ms 时间搜索：148/2,338 sync，9 个新 drops，
+    +0.002/+0.004 pp，噪声；时间维度已吃完。
+  - 下一步：C 子带专家；先诊断现有专家在子带直方图上的精度。
